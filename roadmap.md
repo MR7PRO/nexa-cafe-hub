@@ -1,8 +1,11 @@
-# SEO fixes
+# Phase 02.2 reservations
 - [ ] Phase 02.2: inspect and verify reservation database overlap, transitions, tenant isolation and atomic fulfillment.
 - [ ] Phase 02.2: reuse shared reservation hooks, session dialog, customer search and notification provider for operational context.
 - [ ] Phase 02.2: evaluate lightweight waiting list without introducing a second booking model.
 - [ ] Phase 02.2: run regression tests and automatic validation, verify safe screen flows and report risks; stop here.
+- Scope: keep pending/confirmed/cancelled/completed; fulfill only through shared session start; show approaching bookings and busy/maintenance context. Device-free waiting list requires a separate model and is excluded under the conditional requirement.
+
+# SEO fixes
 - [x] Replace placeholder with a public NexaCafe overview while preserving staff access.
 - [x] Align homepage search and social metadata.
 - [x] Verify visitor/staff routing and mark completed findings fixed.

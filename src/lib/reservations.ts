@@ -114,3 +114,12 @@ export function reservationMinutes(r: ReservationLike): number {
     0
   );
 }
+
+/** One alert per scheduled slot; cancelled, fulfilled and past bookings never alert. */
+export function reservationAlertKey(r: ReservationLike, now = new Date()): string | null {
+  if (r.status !== 'pending' && r.status !== 'confirmed') return null;
+  if (r.session_id) return null;
+  const minutes = (reservationStart(r).getTime() - now.getTime()) / 60000;
+  if (minutes < 0 || minutes > 15) return null;
+  return `reservation-${r.id}-${r.reserved_date}-${r.start_time}`;
+}

@@ -1,11 +1,10 @@
 import { useEffect, useState } from 'react';
 import { CustomerPicker } from '@/components/customers/CustomerPicker';
 import type { CustomerSummary } from '@/hooks/useCustomers';
-import { format, addDays, isSameDay, parseISO } from 'date-fns';
+import { format, addDays, isSameDay } from 'date-fns';
 import { ar } from 'date-fns/locale';
-import { CalendarDays, Plus, Phone, User, Clock, Monitor, Gamepad2, X, Check, Trash2, ChevronRight, ChevronLeft } from 'lucide-react';
-import { supabase } from '@/integrations/supabase/client';
-import { t, formatILS } from '@/lib/i18n';
+import { CalendarDays, Plus, Phone, User, Clock, Monitor, Gamepad2, X, Check, Play, ChevronRight, ChevronLeft } from 'lucide-react';
+import { t } from '@/lib/i18n';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -14,36 +13,13 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from '@/components/ui/dialog';
 import { Badge } from '@/components/ui/badge';
 import { useToast } from '@/hooks/use-toast';
-import { useAuth } from '@/hooks/useAuth';
+import { ConfirmDialog } from '@/components/ui/confirm-dialog';
+import { useReservationsQuery, useReservationMutations, useReservationRealtime, type Reservation } from '@/hooks/useReservations';
+import { useDevicesQuery, useActiveSessionsQuery, useRatePlansQuery, useSessionRealtime } from '@/hooks/useSessions';
+import { useSessionWorkflow } from '@/hooks/useSessionWorkflow';
+import { useOpenMaintenanceQuery } from '@/hooks/useMaintenance';
+import { canStartFromReservation, reservationMinutes, getReservationPhase, RESERVATION_PHASE_LABELS, RESERVATION_PHASE_CLASSES } from '@/lib/reservations';
 import { cn } from '@/lib/utils';
-
-interface Device {
-  id: string;
-  name: string;
-  type: 'playstation' | 'pc';
-  location: string | null;
-}
-
-interface Reservation {
-  id: string;
-  device_id: string;
-  customer_name: string;
-  customer_phone: string | null;
-  reserved_date: string;
-  start_time: string;
-  end_time: string;
-  notes: string | null;
-  status: 'pending' | 'confirmed' | 'cancelled' | 'completed';
-  created_at: string;
-  device?: Device;
-}
-
-const statusColors: Record<string, string> = {
-  pending: 'bg-yellow-500/20 text-yellow-500 border-yellow-500/30',
-  confirmed: 'bg-green-500/20 text-green-500 border-green-500/30',
-  cancelled: 'bg-red-500/20 text-red-500 border-red-500/30',
-  completed: 'bg-blue-500/20 text-blue-500 border-blue-500/30',
-};
 
 const statusLabels: Record<string, string> = {
   pending: 'قيد الانتظار',
@@ -53,10 +29,7 @@ const statusLabels: Record<string, string> = {
 };
 
 export default function Reservations() {
-  const [devices, setDevices] = useState<Device[]>([]);
-  const [reservations, setReservations] = useState<Reservation[]>([]);
   const [selectedDate, setSelectedDate] = useState(new Date());
-  const [loading, setLoading] = useState(true);
   const [dialogOpen, setDialogOpen] = useState(false);
   
   // Form state
@@ -67,82 +40,53 @@ export default function Reservations() {
   const [formStartTime, setFormStartTime] = useState('14:00');
   const [formEndTime, setFormEndTime] = useState('16:00');
   const [formNotes, setFormNotes] = useState('');
-  const [formSubmitting, setFormSubmitting] = useState(false);
-  
+  const [cancelReservation, setCancelReservation] = useState<Reservation | null>(null);
+  const [now, setNow] = useState(new Date());
   const { toast } = useToast();
-  const { user } = useAuth();
-
+  const dateStr = format(selectedDate, 'yyyy-MM-dd');
+  const { data: devices = [], isLoading: devicesLoading, error: devicesError } = useDevicesQuery();
+  const { data: reservations = [], isLoading: bookingsLoading, error: bookingsError } = useReservationsQuery(dateStr);
+  const { data: sessions = {}, isLoading: sessionsLoading, error: sessionsError } = useActiveSessionsQuery();
+  const { data: ratePlans = [], isLoading: plansLoading, error: plansError } = useRatePlansQuery();
+  const { data: maintenance = {}, isLoading: maintenanceLoading, error: maintenanceError } = useOpenMaintenanceQuery();
+  const { createReservation, updateStatus } = useReservationMutations();
+  const workflow = useSessionWorkflow({ devices, sessions, ratePlans });
+  useReservationRealtime(dateStr);
+  useSessionRealtime();
   useEffect(() => {
-    fetchData();
+    const interval = setInterval(() => setNow(new Date()), 30_000);
+    return () => clearInterval(interval);
   }, []);
-
-  useEffect(() => {
-    if (devices.length > 0) {
-      fetchReservations();
-    }
-  }, [selectedDate, devices]);
-
-  const fetchData = async () => {
-    const { data: devicesData } = await supabase
-      .from('devices')
-      .select('*')
-      .eq('is_active', true)
-      .order('name');
-    
-    if (devicesData) {
-      setDevices(devicesData);
-    }
-    setLoading(false);
-  };
-
-  const fetchReservations = async () => {
-    const dateStr = format(selectedDate, 'yyyy-MM-dd');
-    const { data } = await supabase
-      .from('reservations')
-      .select('*')
-      .eq('reserved_date', dateStr)
-      .neq('status', 'cancelled')
-      .order('start_time');
-    
-    if (data) {
-      setReservations(data as Reservation[]);
-    }
-  };
+  const loading = devicesLoading || bookingsLoading;
+  const contextUnavailable = sessionsLoading || plansLoading || maintenanceLoading || !!sessionsError || !!plansError || !!maintenanceError;
+  const formSubmitting = createReservation.isPending;
+  const approaching = reservations.filter(r => canStartFromReservation(r, now));
+  const deviceContext = (id: string) => maintenance[id] ? 'صيانة' : sessions[id] ? (sessions[id].status === 'paused' ? 'متوقف مؤقتاً' : 'مشغول') : 'متاح';
+  const startBooking = (reservation: Reservation) => workflow.openStart(reservation.device_id, {
+    reservationId: reservation.id,
+    reservationLabel: `${reservation.customer_name} — ${reservation.start_time.slice(0, 5)}`,
+    customerId: reservation.customer_id,
+    customerName: reservation.customer_name,
+    customerPhone: reservation.customer_phone,
+    timerMinutes: reservationMinutes(reservation),
+  });
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!formDeviceId || !formCustomerName || !formStartTime || !formEndTime) {
-      toast({ title: t('error'), description: 'يرجى ملء جميع الحقول المطلوبة', variant: 'destructive' });
+    if (!formDeviceId || !formCustomerName.trim() || !formStartTime || !formEndTime || formEndTime <= formStartTime) {
+      toast({ title: t('error'), description: 'أكمل الحقول وحدد وقت نهاية بعد البداية', variant: 'destructive' });
       return;
     }
-
-    setFormSubmitting(true);
-
+    if (formSubmitting) return;
     try {
-      const { error } = await supabase.from('reservations').insert({
-        device_id: formDeviceId,
-        customer_id: formCustomer?.id ?? null,
-        customer_name: formCustomerName,
-        customer_phone: formCustomerPhone || null,
-        reserved_date: format(selectedDate, 'yyyy-MM-dd'),
-        start_time: formStartTime,
-        end_time: formEndTime,
-        notes: formNotes || null,
-        status: 'confirmed',
-        created_by: user?.id,
+      await createReservation.mutateAsync({
+        device_id: formDeviceId, customer_id: formCustomer?.id ?? null,
+        customer_name: formCustomerName.trim(), customer_phone: formCustomerPhone || null,
+        reserved_date: dateStr, start_time: formStartTime, end_time: formEndTime, notes: formNotes || null,
       });
-
-      if (error) throw error;
-
-      toast({ title: 'تم الحجز بنجاح', description: `تم حجز الجهاز لـ ${formCustomerName}` });
       setDialogOpen(false);
       resetForm();
-      fetchReservations();
-    } catch (error: any) {
-      toast({ title: t('error'), description: error.message, variant: 'destructive' });
-    }
-
-    setFormSubmitting(false);
+    } catch { /* shared mutation displays the error */ }
   };
 
   const resetForm = () => {
@@ -155,37 +99,16 @@ export default function Reservations() {
     setFormNotes('');
   };
 
-  const updateReservationStatus = async (id: string, status: string) => {
-    const { error } = await supabase
-      .from('reservations')
-      .update({ status })
-      .eq('id', id);
-
-    if (error) {
-      toast({ title: t('error'), description: error.message, variant: 'destructive' });
-    } else {
-      toast({ title: 'تم التحديث', description: `تم تغيير حالة الحجز إلى ${statusLabels[status]}` });
-      fetchReservations();
-    }
-  };
-
-  const deleteReservation = async (id: string) => {
-    const { error } = await supabase.from('reservations').delete().eq('id', id);
-
-    if (error) {
-      toast({ title: t('error'), description: error.message, variant: 'destructive' });
-    } else {
-      toast({ title: 'تم الحذف', description: 'تم حذف الحجز بنجاح' });
-      fetchReservations();
-    }
-  };
-
   // Generate week days
   const weekDays = Array.from({ length: 7 }, (_, i) => addDays(new Date(), i - 1));
 
   const getDeviceReservations = (deviceId: string) => {
     return reservations.filter(r => r.device_id === deviceId);
   };
+
+  if (devicesError || bookingsError) {
+    return <p role="alert" className="text-destructive">تعذر تحميل الحجوزات. يرجى إعادة المحاولة.</p>;
+  }
 
   if (loading) {
     return (
@@ -197,6 +120,17 @@ export default function Reservations() {
 
   return (
     <div className="space-y-6 animate-fade-in">
+      {workflow.dialogs}
+      <ConfirmDialog
+        open={!!cancelReservation}
+        onOpenChange={(open) => { if (!open) setCancelReservation(null); }}
+        title="إلغاء الحجز"
+        description={`إلغاء حجز ${cancelReservation?.customer_name || ''}؟`}
+        confirmText="إلغاء الحجز" variant="destructive" isLoading={updateStatus.isPending}
+        onConfirm={() => {
+          if (cancelReservation) updateStatus.mutate({ id: cancelReservation.id, status: 'cancelled' });
+        }}
+      />
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
@@ -337,11 +271,12 @@ export default function Reservations() {
           const isToday = isSameDay(date, new Date());
           
           return (
-            <button
+            <Button
+              variant="ghost"
               key={date.toISOString()}
               onClick={() => setSelectedDate(date)}
               className={cn(
-                'flex flex-col items-center rounded-xl px-4 py-2 min-w-[70px] transition-all',
+                'flex h-auto flex-col items-center rounded-lg px-4 py-2 min-w-[70px] transition-all',
                 isSelected
                   ? 'bg-primary text-primary-foreground'
                   : 'bg-card hover:bg-muted',
@@ -357,7 +292,7 @@ export default function Reservations() {
               <span className="text-xs opacity-70">
                 {format(date, 'MMM', { locale: ar })}
               </span>
-            </button>
+            </Button>
           );
         })}
 
@@ -370,6 +305,24 @@ export default function Reservations() {
         </Button>
       </div>
 
+      <div className="flex flex-wrap items-center gap-3">
+        <Label htmlFor="reservation-date">التاريخ</Label>
+        <Input id="reservation-date" type="date" value={dateStr} className="w-auto"
+          onChange={(event) => { if (event.target.value) setSelectedDate(new Date(`${event.target.value}T12:00:00`)); }} />
+      </div>
+      {approaching.length > 0 && (
+        <section className="space-y-2" aria-label="الحجوزات القريبة">
+          <h2 className="text-lg font-semibold text-primary">الحجوزات القريبة · {approaching.length}</h2>
+          {approaching.map(r => (
+            <div key={r.id} className="flex flex-wrap items-center justify-between gap-3 border-b border-border py-3">
+              <span className="text-sm">{r.start_time.slice(0, 5)} · {r.customer_name} · {devices.find(d => d.id === r.device_id)?.name || 'جهاز'} · {deviceContext(r.device_id)}</span>
+              <Button className="gap-2" disabled={contextUnavailable || !!sessions[r.device_id] || !!maintenance[r.device_id] || !ratePlans.length}
+                onClick={() => startBooking(r)}><Play className="h-4 w-4" />بدء من الحجز</Button>
+            </div>
+          ))}
+        </section>
+      )}
+      {contextUnavailable && <p role="status" className="text-warning">حالة الأجهزة غير متاحة الآن؛ بدء الجلسات متوقف حتى تحديث الحالة.</p>}
       {/* Timeline View */}
       <div className="space-y-4">
         <h2 className="text-lg font-semibold flex items-center gap-2">
@@ -396,8 +349,8 @@ export default function Reservations() {
                     <div className={cn(
                       'flex h-10 w-10 items-center justify-center rounded-xl',
                       device.type === 'playstation' 
-                        ? 'bg-blue-500/20 text-blue-500' 
-                        : 'bg-green-500/20 text-green-500'
+                        ? 'bg-primary/20 text-primary' 
+                        : 'bg-success/20 text-success'
                     )}>
                       {device.type === 'playstation' ? (
                         <Gamepad2 className="h-5 w-5" />
@@ -407,6 +360,7 @@ export default function Reservations() {
                     </div>
                     <div>
                       <h3 className="font-semibold text-foreground">{device.name}</h3>
+                      <p className="text-xs text-muted-foreground">{deviceContext(device.id)}</p>
                       {device.location && (
                         <p className="text-xs text-muted-foreground">{device.location}</p>
                       )}
@@ -432,8 +386,8 @@ export default function Reservations() {
                                 {reservation.start_time.slice(0, 5)} - {reservation.end_time.slice(0, 5)}
                               </p>
                             </div>
-                            <Badge className={cn('text-xs', statusColors[reservation.status])}>
-                              {statusLabels[reservation.status]}
+                            <Badge className={cn('text-xs', RESERVATION_PHASE_CLASSES[getReservationPhase(reservation, now)])}>
+                              {statusLabels[reservation.status]} · {RESERVATION_PHASE_LABELS[getReservationPhase(reservation, now)]}
                             </Badge>
                           </div>
                           
@@ -448,28 +402,27 @@ export default function Reservations() {
                             <p className="text-xs text-muted-foreground">{reservation.notes}</p>
                           )}
 
-                          {/* Actions */}
-                          <div className="flex gap-1 pt-1">
-                            {reservation.status === 'confirmed' && (
-                              <Button
-                                variant="ghost"
-                                size="sm"
-                                className="h-7 px-2 text-xs text-blue-500 hover:text-blue-500"
-                                onClick={() => updateReservationStatus(reservation.id, 'completed')}
-                              >
-                                <Check className="h-3 w-3 mr-1" />
-                                اكتمل
+                          {reservation.hasConflict && <p className="text-xs text-destructive">تعارض مع حجز آخر</p>}
+                          {reservation.session_id && <p className="text-xs text-success">مرتبط بجلسة</p>}
+                          <div className="flex flex-wrap gap-2 pt-1">
+                            {reservation.status === 'pending' && (
+                              <Button variant="outline" size="sm" disabled={updateStatus.isPending}
+                                onClick={() => updateStatus.mutate({ id: reservation.id, status: 'confirmed' })}>
+                                <Check className="h-4 w-4" />تأكيد
                               </Button>
                             )}
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              className="h-7 px-2 text-xs text-red-500 hover:text-red-500"
-                              onClick={() => updateReservationStatus(reservation.id, 'cancelled')}
-                            >
-                              <X className="h-3 w-3 mr-1" />
-                              إلغاء
-                            </Button>
+                            {(reservation.status === 'pending' || reservation.status === 'confirmed') && (
+                              <>
+                                <Button size="sm" className="gap-2" disabled={contextUnavailable || !canStartFromReservation(reservation, now) || !!sessions[device.id] || !!maintenance[device.id] || !ratePlans.length}
+                                  onClick={() => startBooking(reservation)}>
+                                  <Play className="h-4 w-4" />بدء من الحجز
+                                </Button>
+                                <Button variant="ghost" size="sm" className="gap-2 text-destructive" disabled={updateStatus.isPending}
+                                  onClick={() => setCancelReservation(reservation)}>
+                                  <X className="h-4 w-4" />إلغاء
+                                </Button>
+                              </>
+                            )}
                           </div>
                         </div>
                       ))

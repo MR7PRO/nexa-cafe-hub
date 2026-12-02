@@ -2,8 +2,14 @@ import { useNotifications } from '@/hooks/useNotifications';
 import { useEffect, useRef, useCallback } from 'react';
 import { toast } from 'sonner';
 import { supabase } from '@/integrations/supabase/client';
+import { useUpcomingReservationsQuery } from '@/hooks/useReservations';
+import { reservationAlertKey } from '@/lib/reservations';
+import { useAuth } from '@/hooks/useAuth';
 
 export function NotificationProvider({ children }: { children: React.ReactNode }) {
+  const { tenantId } = useAuth();
+  const { data: upcomingReservations = [] } = useUpcomingReservationsQuery();
+  const reservationAlerts = useRef(new Set<string>());
   const { permission, requestPermission } = useNotifications({
     enableLowStock: true,
     enableSessionWarnings: true,
@@ -13,6 +19,20 @@ export function NotificationProvider({ children }: { children: React.ReactNode }
   const visualNotifiedRef = useRef<Set<string>>(new Set());
   const knownEmployeesRef = useRef<Set<string>>(new Set());
   const initialLoadDoneRef = useRef(false);
+
+  useEffect(() => {
+    for (const reservation of upcomingReservations) {
+      const slot = reservationAlertKey(reservation);
+      if (!slot) continue;
+      const key = `${tenantId}-${slot}`;
+      if (reservationAlerts.current.has(key)) continue;
+      reservationAlerts.current.add(key);
+      toast.warning(`حجز قريب: ${reservation.customer_name} — ${reservation.start_time.slice(0, 5)}`, {
+        id: key, duration: 15000, position: 'top-center',
+      });
+      playSound(0.5);
+    }
+  }, [upcomingReservations, tenantId]);
 
   // Visual on-screen alerts for timer sessions
   const checkTimerVisualAlerts = useCallback(async () => {

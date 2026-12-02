@@ -5,6 +5,7 @@ import {
   getReservationPhase,
   minutesUntilStart,
   reservationMinutes,
+  reservationAlertKey,
   reservationsOverlap,
   type ReservationLike,
 } from './reservations';
@@ -18,6 +19,20 @@ const base = (over: Partial<ReservationLike> = {}): ReservationLike => ({
   status: 'confirmed',
   session_id: null,
   ...over,
+});
+
+describe('reservation alert deduplication', () => {
+  it('alerts in the approaching window using one stable slot identity', () => {
+    expect(reservationAlertKey(base(), at('17:45'))).toBe('reservation-r1-2026-03-10-18:00');
+    expect(reservationAlertKey(base(), at('17:55'))).toBe(reservationAlertKey(base(), at('17:45')));
+    expect(reservationAlertKey(base(), at('17:44'))).toBeNull();
+  });
+  it('does not alert cancelled, completed, fulfilled or past bookings', () => {
+    expect(reservationAlertKey(base({ status: 'cancelled' }), at('17:50'))).toBeNull();
+    expect(reservationAlertKey(base({ status: 'completed' }), at('17:50'))).toBeNull();
+    expect(reservationAlertKey(base({ session_id: 's1' }), at('17:50'))).toBeNull();
+    expect(reservationAlertKey(base(), at('18:01'))).toBeNull();
+  });
 });
 
 const at = (time: string) => new Date(`2026-03-10T${time}:00`);

@@ -44,6 +44,7 @@ const SELECT =
 export function useReservationsQuery(date: string) {
   return useQuery({
     queryKey: reservationKeys.byDate(date),
+    refetchInterval: 60_000,
     queryFn: async (): Promise<ReservationWithPhase[]> => {
       const { data, error } = await supabase
         .from('reservations')
@@ -102,7 +103,7 @@ export function useReservationRealtime(date: string) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [queryClient, date]);
+  }, [queryClient]);
 }
 
 export interface ReservationInput {
@@ -148,8 +149,10 @@ export function useReservationMutations() {
   });
 
   const updateStatus = useMutation({
-    mutationFn: async ({ id, status }: { id: string; status: ReservationStatus }) => {
-      const { error } = await supabase.from('reservations').update({ status }).eq('id', id);
+    mutationFn: async ({ id, status }: { id: string; status: 'confirmed' | 'cancelled' }) => {
+      const { error } = await supabase.from('reservations').update({ status }).eq('id', id)
+        .in('status', status === 'confirmed' ? ['pending'] : ['pending', 'confirmed'])
+        .select('id').single();
       if (error) throw error;
     },
     onSuccess: () => {
