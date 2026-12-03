@@ -1428,6 +1428,7 @@ export type Database = {
         Args: { p_bucket?: string; p_end: string; p_start: string }
         Returns: Json
       }
+      get_shift_reconciliation: { Args: { p_shift_id: string }; Returns: Json }
       get_user_role: {
         Args: { _user_id: string }
         Returns: Database["public"]["Enums"]["app_role"]
@@ -1486,6 +1487,10 @@ export type Database = {
             }
             Returns: Json
           }
+      record_shift_correction: {
+        Args: { p_amount_ils: number; p_reason: string; p_shift_id: string }
+        Returns: undefined
+      }
       report_device_issue: {
         Args: {
           p_description?: string
@@ -1535,6 +1540,14 @@ export type Database = {
           p_session_id: string
         }
         Returns: Json
+      }
+      shift_cash_breakdown: {
+        Args: { p_from: string; p_tenant: string; p_to: string }
+        Returns: Json
+      }
+      shift_expected_cash: {
+        Args: { b: Json; p_opening: number }
+        Returns: number
       }
       start_session:
         | {
