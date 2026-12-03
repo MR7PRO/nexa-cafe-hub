@@ -1,9 +1,18 @@
 # Phase 02.2 reservations
-- [ ] Phase 02.2: inspect and verify reservation database overlap, transitions, tenant isolation and atomic fulfillment.
-- [ ] Phase 02.2: reuse shared reservation hooks, session dialog, customer search and notification provider for operational context.
-- [ ] Phase 02.2: evaluate lightweight waiting list without introducing a second booking model.
-- [ ] Phase 02.2: run regression tests and automatic validation, verify safe screen flows and report risks; stop here.
+- [x] Phase 02.2: inspect deployed reservation overlap exclusion, transitions, tenant policies and atomic fulfillment function.
+- [x] Phase 02.2: reuse shared reservation hooks, session dialog, customer search and notification provider for operational context.
+- [x] Phase 02.2: evaluate lightweight waiting list without introducing a second booking model.
+- [x] Phase 02.2: run regression tests and automatic validation, verify safe screen flows and report risks; stop here.
 - Scope: keep pending/confirmed/cancelled/completed; fulfill only through shared session start; show approaching bookings and busy/maintenance context. Device-free waiting list requires a separate model and is excluded under the conditional requirement.
+
+## Phase 02.2 completion checks — 2026-12-03
+- Application tests: 69/69 pass across 12 files, including reservation transitions, alert deduplication, linked session arguments and failed fulfillment.
+- Platform validation: latest local automatic validation reports `build OK`; hosted production preview build for `db66761` succeeded and matches the repository tip. Stored standalone check results are empty, so no separate TypeScript result is claimed.
+- Deployed schema inspection confirms `reservations_no_active_overlap` uses a half-open time range for pending/confirmed reservations, authenticated tenant-scoped policies, and the validation trigger. `start_session` locks device/reservation/balance rows and completes the reservation only after successful session insertion in the same transaction.
+- Signed-in real-data screen check: reservations and booking form load without page errors. No live record was saved.
+- Isolated browser-response verification on the signed-in application: create booking → open shared prefilled 60-minute timer → failed start preserves confirmed status and open dialog → retry displays completed booking linked to a session → create second booking and confirm cancellation. All mutation requests were intercepted; none reached production. Desktop and 390px mobile screenshots checked; no horizontal page overflow or runtime errors.
+- Limitations: intercepted browser responses verify the screen workflow, not a real end-to-end database transaction. Fresh rollback-only database execution and simultaneous-connection tests remain unverified because available database execution paths do not support privileged rollback-only testing. Production test writes remain prohibited; do not loosen permissions to run them.
+- This continuation changes only this checklist; no application changes or new migration. Existing Phase 02.2 migration: `0009_reservation_fulfillment_integrity.sql`. No next phase started.
 
 # SEO fixes
 - [x] Replace placeholder with a public NexaCafe overview while preserving staff access.
