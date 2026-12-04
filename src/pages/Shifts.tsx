@@ -1,5 +1,5 @@
-import { useState, useEffect } from 'react';
-import { Clock, DollarSign, Play, Square, TrendingUp, TrendingDown, Minus, Calendar, User } from 'lucide-react';
+import { useState, useEffect, useRef } from 'react';
+import { Clock, DollarSign, Play, Square, TrendingUp, TrendingDown, Minus, Calendar, ClipboardList } from 'lucide-react';
 import { t, formatILS, formatDuration } from '@/lib/i18n';
 import { useAuth } from '@/hooks/useAuth';
 import { supabase } from '@/integrations/supabase/client';
@@ -15,6 +15,10 @@ import { toast } from 'sonner';
 import { cn } from '@/lib/utils';
 import { format, startOfDay, endOfDay, differenceInMinutes } from 'date-fns';
 import { ar } from 'date-fns/locale';
+import { Textarea } from '@/components/ui/textarea';
+import { canViewAudit } from '@/lib/permissions';
+import { closeShift, getShiftReconciliation, recordShiftCorrection, type ShiftReconciliation } from '@/lib/shiftReconciliation';
+import { ShiftReconciliationSummary } from '@/components/ShiftReconciliationSummary';
 
 interface Shift {
   id: string;
@@ -28,17 +32,23 @@ interface Shift {
   employee_name?: string;
 }
 
-interface ShiftStats {
-  cashIn: number;
-  cashOut: number;
-  expectedCash: number;
-}
-
 export default function Shifts() {
-  const { user, profile } = useAuth();
+  const { user, role } = useAuth();
   const [currentShift, setCurrentShift] = useState<Shift | null>(null);
   const [shiftHistory, setShiftHistory] = useState<Shift[]>([]);
-  const [shiftStats, setShiftStats] = useState<ShiftStats>({ cashIn: 0, cashOut: 0, expectedCash: 0 });
+  const [summary, setSummary] = useState<ShiftReconciliation | null>(null);
+  const [historySummary, setHistorySummary] = useState<ShiftReconciliation | null>(null);
+  const [summaryOpen, setSummaryOpen] = useState(false);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+  const [correctionAmount, setCorrectionAmount] = useState('');
+  const [correctionReason, setCorrectionReason] = useState('');
+  const [submitting, setSubmitting] = useState(false);
+  const mutationPending = useRef(false);
+  const shiftStats = summary ? {
+    cashIn: summary.cash_sales_ils,
+    cashOut: summary.expenses_ils + summary.cash_refunds_ils + summary.cash_voids_ils,
+    expectedCash: summary.expected_cash_ils,
+  } : null;
   const [loading, setLoading] = useState(true);
   const [isOpenDialogOpen, setIsOpenDialogOpen] = useState(false);
   const [isCloseDialogOpen, setIsCloseDialogOpen] = useState(false);
@@ -57,14 +67,16 @@ export default function Shifts() {
 
     try {
       // Fetch current open shift for this user
-      const { data: openShift } = await supabase
+      const { data: openShift, error: openError } = await supabase
         .from('shifts')
         .select('*')
         .eq('employee_id', user.id)
         .is('close_time', null)
         .maybeSingle();
 
+      if (openError) throw openError;
       setCurrentShift(openShift);
+      setSummary(null);
 
       // If there's an open shift, calculate expected cash
       if (openShift) {
@@ -85,7 +97,8 @@ export default function Shifts() {
         historyQuery = historyQuery.gte('open_time', dayStart).lte('open_time', dayEnd);
       }
 
-      const { data: history } = await historyQuery;
+      const { data: history, error: historyError } = await historyQuery;
+      if (historyError) throw historyError;
       
       // Fetch all unique employee IDs from history
       if (history && history.length > 0) {
@@ -112,43 +125,55 @@ export default function Shifts() {
   };
 
   const calculateShiftStats = async (shift: Shift) => {
+    const result = await getShiftReconciliation(shift.id);
+    setSummary(result);
+    return result;
+  };
+
+  const showSummary = async (shiftId: string) => {
+    setHistorySummary(null);
+    setSummaryOpen(true);
+    setSummaryLoading(true);
+    setCorrectionAmount('');
+    setCorrectionReason('');
     try {
-      // Get cash payments during this shift
-      const { data: cashPayments } = await supabase
-        .from('payments')
-        .select('amount_ils, tickets!inner(status, created_at)')
-        .eq('method', 'cash')
-        .gte('created_at', shift.open_time);
+      setHistorySummary(await getShiftReconciliation(shiftId));
+    } catch {
+      toast.error('تعذر تحميل تسوية الوردية');
+    } finally {
+      setSummaryLoading(false);
+    }
+  };
 
-      const cashIn = cashPayments
-        ?.filter(p => (p.tickets as any)?.status === 'paid')
-        .reduce((sum, p) => sum + Number(p.amount_ils), 0) || 0;
-
-      // Get expenses during this shift
-      const { data: expenses } = await supabase
-        .from('expenses')
-        .select('amount_ils')
-        .gte('created_at', shift.open_time);
-
-      const cashOut = expenses?.reduce((sum, e) => sum + Number(e.amount_ils), 0) || 0;
-
-      const expectedCash = shift.opening_cash_ils + cashIn - cashOut;
-
-      setShiftStats({ cashIn, cashOut, expectedCash });
-    } catch (error) {
-      console.error('Error calculating shift stats:', error);
+  const handleCorrection = async () => {
+    if (!historySummary || mutationPending.current) return;
+    mutationPending.current = true;
+    setSubmitting(true);
+    try {
+      await recordShiftCorrection(historySummary.shift_id, Number(correctionAmount), correctionReason);
+      setHistorySummary(await getShiftReconciliation(historySummary.shift_id));
+      setCorrectionAmount('');
+      setCorrectionReason('');
+      toast.success('تم تسجيل التصحيح في سجل الحركات');
+    } catch {
+      toast.error('تعذر تسجيل التصحيح');
+    } finally {
+      mutationPending.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleOpenShift = async () => {
-    if (!user || !openingCash) return;
+    if (!user || !openingCash || mutationPending.current) return;
 
     const amount = parseFloat(openingCash);
-    if (isNaN(amount) || amount < 0) {
+    if (!Number.isFinite(amount) || amount < 0) {
       toast.error('أدخل مبلغ صحيح');
       return;
     }
 
+    mutationPending.current = true;
+    setSubmitting(true);
     try {
       const { data, error } = await supabase
         .from('shifts')
@@ -162,49 +187,45 @@ export default function Shifts() {
       if (error) throw error;
 
       setCurrentShift(data);
-      setShiftStats({ cashIn: 0, cashOut: 0, expectedCash: amount });
       setIsOpenDialogOpen(false);
       setOpeningCash('');
       toast.success(t('shiftOpened'));
+      await fetchData();
     } catch (error) {
       console.error('Error opening shift:', error);
       toast.error(t('error'));
+    } finally {
+      mutationPending.current = false;
+      setSubmitting(false);
     }
   };
 
   const handleCloseShift = async () => {
-    if (!currentShift || !closingCash) return;
+    if (!currentShift || !closingCash || mutationPending.current) return;
 
     const amount = parseFloat(closingCash);
-    if (isNaN(amount) || amount < 0) {
+    if (!Number.isFinite(amount) || amount < 0) {
       toast.error('أدخل مبلغ صحيح');
       return;
     }
 
-    const difference = amount - shiftStats.expectedCash;
-
+    mutationPending.current = true;
+    setSubmitting(true);
     try {
-      const { error } = await supabase
-        .from('shifts')
-        .update({
-          close_time: new Date().toISOString(),
-          closing_cash_ils: amount,
-          expected_cash_ils: shiftStats.expectedCash,
-          difference_ils: difference,
-        })
-        .eq('id', currentShift.id);
-
-      if (error) throw error;
+      await closeShift(currentShift.id, amount);
 
       setCurrentShift(null);
-      setShiftStats({ cashIn: 0, cashOut: 0, expectedCash: 0 });
+      setSummary(null);
       setIsCloseDialogOpen(false);
       setClosingCash('');
       toast.success(t('shiftClosed'));
-      fetchData();
+      await fetchData();
     } catch (error) {
       console.error('Error closing shift:', error);
       toast.error(t('error'));
+    } finally {
+      mutationPending.current = false;
+      setSubmitting(false);
     }
   };
 
@@ -294,7 +315,7 @@ export default function Shifts() {
                 <div className="rounded-lg bg-primary/10 p-4 text-center">
                   <p className="text-sm text-muted-foreground">{t('expectedCash')}</p>
                   <p className="text-lg font-bold text-primary">
-                    {formatILS(shiftStats.expectedCash)}
+                    {shiftStats ? formatILS(shiftStats.expectedCash) : '—'}
                   </p>
                 </div>
               </div>
@@ -305,19 +326,28 @@ export default function Shifts() {
                     <TrendingUp className="h-5 w-5 text-success" />
                     <span className="text-muted-foreground">{t('cashIn')}</span>
                   </div>
-                  <span className="font-bold text-success">{formatILS(shiftStats.cashIn)}</span>
+                  <span className="font-bold text-success">{shiftStats ? formatILS(shiftStats.cashIn) : '—'}</span>
                 </div>
                 <div className="flex items-center justify-between rounded-lg bg-destructive/10 p-4">
                   <div className="flex items-center gap-2">
                     <TrendingDown className="h-5 w-5 text-destructive" />
                     <span className="text-muted-foreground">{t('cashOut')}</span>
                   </div>
-                  <span className="font-bold text-destructive">{formatILS(shiftStats.cashOut)}</span>
+                  <span className="font-bold text-destructive">{shiftStats ? formatILS(shiftStats.cashOut) : '—'}</span>
                 </div>
               </div>
 
-              <Button 
-                onClick={() => setIsCloseDialogOpen(true)} 
+              <Button variant="outline" className="w-full gap-2" onClick={() => showSummary(currentShift.id)}>
+                <ClipboardList className="h-4 w-4" /> ملخص التسوية
+              </Button>
+              <Button
+                disabled={submitting}
+                onClick={async () => {
+                  setSubmitting(true);
+                  try { await calculateShiftStats(currentShift); setIsCloseDialogOpen(true); }
+                  catch { toast.error('تعذر تحميل تسوية الوردية'); }
+                  finally { setSubmitting(false); }
+                }}
                 variant="destructive" 
                 className="w-full gap-2"
               >
@@ -398,6 +428,7 @@ export default function Shifts() {
                     <TableHead>{t('expectedCash')}</TableHead>
                     <TableHead>{t('closingCash')}</TableHead>
                     <TableHead>{t('difference')}</TableHead>
+                    <TableHead>التسوية</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -436,6 +467,7 @@ export default function Shifts() {
                       <TableCell>{shift.expected_cash_ils !== null ? formatILS(shift.expected_cash_ils) : '-'}</TableCell>
                       <TableCell>{shift.closing_cash_ils !== null ? formatILS(shift.closing_cash_ils) : '-'}</TableCell>
                       <TableCell>{getDifferenceDisplay(shift.difference_ils)}</TableCell>
+                      <TableCell><Button variant="ghost" size="icon" aria-label="ملخص التسوية" title="ملخص التسوية" onClick={() => showSummary(shift.id)}><ClipboardList className="h-5 w-5" /></Button></TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -480,7 +512,7 @@ export default function Shifts() {
             <Button variant="outline" onClick={() => setIsOpenDialogOpen(false)}>
               {t('cancel')}
             </Button>
-            <Button onClick={handleOpenShift} disabled={!openingCash}>
+            <Button onClick={handleOpenShift} disabled={!openingCash || submitting}>
               {t('openShift')}
             </Button>
           </DialogFooter>
@@ -498,29 +530,7 @@ export default function Shifts() {
           </DialogHeader>
           <div className="space-y-4 py-4">
             {/* Shift Summary */}
-            <div className="space-y-3 rounded-lg bg-muted/50 p-4">
-              <h4 className="font-medium">{t('shiftSummary')}</h4>
-              <div className="space-y-2 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-muted-foreground">{t('openingCash')}</span>
-                  <span>{formatILS(currentShift?.opening_cash_ils || 0)}</span>
-                </div>
-                <div className="flex justify-between text-success">
-                  <span>+ {t('cashIn')}</span>
-                  <span>{formatILS(shiftStats.cashIn)}</span>
-                </div>
-                <div className="flex justify-between text-destructive">
-                  <span>- {t('cashOut')}</span>
-                  <span>{formatILS(shiftStats.cashOut)}</span>
-                </div>
-                <div className="border-t pt-2">
-                  <div className="flex justify-between font-bold">
-                    <span>{t('expectedCash')}</span>
-                    <span className="text-primary">{formatILS(shiftStats.expectedCash)}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+            {summary && <ShiftReconciliationSummary summary={summary} />}
 
             <div className="space-y-2">
               <Label htmlFor="closingCash">{t('actualCash')}</Label>
@@ -544,7 +554,7 @@ export default function Shifts() {
             </div>
 
             {/* Show difference preview */}
-            {closingCash && !isNaN(parseFloat(closingCash)) && (
+            {shiftStats && closingCash && Number.isFinite(Number(closingCash)) && (
               <div className="rounded-lg border p-3">
                 <div className="flex items-center justify-between">
                   <span className="text-muted-foreground">{t('difference')}</span>
@@ -557,10 +567,30 @@ export default function Shifts() {
             <Button variant="outline" onClick={() => setIsCloseDialogOpen(false)}>
               {t('cancel')}
             </Button>
-            <Button variant="destructive" onClick={handleCloseShift} disabled={!closingCash}>
+            <Button variant="destructive" onClick={handleCloseShift} disabled={!closingCash || !summary || submitting}>
               {t('closeShift')}
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={summaryOpen} onOpenChange={(open) => { if (!submitting) setSummaryOpen(open); }}>
+        <DialogContent className="max-h-[85vh] overflow-y-auto">
+          <DialogHeader><DialogTitle>ملخص تسوية الوردية</DialogTitle></DialogHeader>
+          {summaryLoading ? <p>جاري التحميل...</p> : historySummary ? (
+            <>
+              <ShiftReconciliationSummary summary={historySummary} />
+              {historySummary.is_closed && canViewAudit(role) && (
+                <div className="space-y-3 border-t pt-4">
+                  <h3 className="font-semibold">تسجيل تصحيح</h3>
+                  <Label htmlFor="correctionAmount">مبلغ التصحيح (₪)</Label>
+                  <Input id="correctionAmount" type="number" step="0.01" dir="ltr" value={correctionAmount} onChange={(event) => setCorrectionAmount(event.target.value)} />
+                  <Label htmlFor="correctionReason">سبب التصحيح</Label>
+                  <Textarea id="correctionReason" value={correctionReason} onChange={(event) => setCorrectionReason(event.target.value)} />
+                  <Button onClick={handleCorrection} disabled={submitting || !correctionReason.trim() || !Number.isFinite(Number(correctionAmount)) || Number(correctionAmount) === 0} className="w-full">تأكيد تسجيل التصحيح</Button>
+                </div>
+              )}
+            </>
+          ) : <p role="alert">تعذر تحميل تسوية الوردية</p>}
         </DialogContent>
       </Dialog>
     </div>

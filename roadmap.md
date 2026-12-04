@@ -1,3 +1,9 @@
+# Phase 02.3 shift reconciliation
+- [ ] Reuse the existing server reconciliation and closing rules in the shift screen.
+- [ ] Add Arabic reconciliation details and manager correction records without editing closed shifts.
+- [ ] Run targeted regressions, read-only database reconciliation checks and safe signed-in screen verification.
+- [ ] Report validation and remaining risks; stop after Phase 02.3.
+
 # Phase 02.2 reservations
 - [x] Phase 02.2: inspect deployed reservation overlap exclusion, transitions, tenant policies and atomic fulfillment function.
 - [x] Phase 02.2: reuse shared reservation hooks, session dialog, customer search and notification provider for operational context.

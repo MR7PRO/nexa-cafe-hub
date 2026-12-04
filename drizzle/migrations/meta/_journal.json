@@ -78,6 +78,13 @@
       "when": 1796290685055,
       "tag": "0010_shift_reconciliation_v2",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1796379697113,
+      "tag": "0011_shift_opening_integrity",
+      "breakpoints": true
     }
   ]
 }

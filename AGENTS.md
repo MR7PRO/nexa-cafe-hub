@@ -4,3 +4,4 @@
 - POS and package mutations use account-scoped persistent request identities with tenant/actor/payload-checked PostgreSQL deduplication around existing RPCs; retries must return the original transaction without repeating side effects.
 - Reservation operations reuse useReservations and useSessionWorkflow; fulfillment stays inside start_session with matching tenant/device/customer checks and database overlap exclusion, so failed or concurrent operations cannot create false completion.
 - Reservation alerts belong only to NotificationProvider and use tenant-scoped slot identities, so page navigation and refetching do not produce duplicate alerts.
+- Shift screens consume get_shift_reconciliation and submit only counted cash on closing; manager corrections use record_shift_correction without changing settled shifts, so financial totals and history remain server-authoritative.
