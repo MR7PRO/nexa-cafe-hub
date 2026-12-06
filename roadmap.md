@@ -1,8 +1,14 @@
 # Phase 02.3 shift reconciliation
-- [ ] Reuse the existing server reconciliation and closing rules in the shift screen.
-- [ ] Add Arabic reconciliation details and manager correction records without editing closed shifts.
-- [ ] Run targeted regressions, read-only database reconciliation checks and safe signed-in screen verification.
-- [ ] Report validation and remaining risks; stop after Phase 02.3.
+- [x] Reuse the existing server reconciliation and closing rules in the shift screen.
+- [x] Add Arabic reconciliation details and manager correction records without editing closed shifts.
+- [x] Run targeted regressions, read-only database reconciliation checks and safe signed-in screen verification.
+- [x] Report validation and remaining risks; stop after Phase 02.3.
+
+## Phase 02.3 checks — 2026-12-04
+- 77/77 application tests pass; automatic validation reports build OK.
+- Database formula checks pass for cash/card, cash refunds, full cancellations returning all cash, refunds of earlier-shift receipts and card-only payments.
+- Isolated signed-in screen check: open → summary → close with counted cash only → manager correction; no live records written; mobile has no horizontal overflow.
+- Migrations: 0010_shift_reconciliation_v2.sql, 0011_shift_opening_integrity.sql. Live simultaneous closings not exercised. No next phase started.
 
 # Phase 02.2 reservations
 - [x] Phase 02.2: inspect deployed reservation overlap exclusion, transitions, tenant policies and atomic fulfillment function.
