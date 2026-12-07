@@ -1420,6 +1420,7 @@ export type Database = {
         Returns: Json
       }
       get_customer_profile: { Args: { p_customer_id: string }; Returns: Json }
+      get_dashboard_metrics: { Args: { p_today_start: string }; Returns: Json }
       get_inventory_movements: {
         Args: { p_limit?: number; p_offset?: number; p_product_id: string }
         Returns: Json

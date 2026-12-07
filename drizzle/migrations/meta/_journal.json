@@ -85,6 +85,13 @@
       "when": 1796379697113,
       "tag": "0011_shift_opening_integrity",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796626025132,
+      "tag": "0012_dashboard_metrics",
+      "breakpoints": true
     }
   ]
 }

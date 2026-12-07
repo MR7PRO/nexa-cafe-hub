@@ -1,7 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { Wrench, CalendarClock, Timer, Clock } from 'lucide-react';
+import { useOpenMaintenanceQuery } from '@/hooks/useMaintenance';
+import { useUpcomingReservationsQuery } from '@/hooks/useReservations';
+import { dashboardKeys, fetchDashboardMetrics, timerMinutesLeft } from '@/lib/dashboardMetrics';
 import { DollarSign, Monitor, Receipt, AlertTriangle, Plus, ShoppingCart, TrendingUp, ShoppingBag } from 'lucide-react';
 import { Link } from 'react-router-dom';
-import { supabase } from '@/integrations/supabase/client';
 import { t, formatILS } from '@/lib/i18n';
 import { StatCard } from '@/components/ui/stat-card';
 import { Button } from '@/components/ui/button';
@@ -38,130 +42,61 @@ interface WeeklyRevenue {
 }
 
 export default function Dashboard() {
-  const [todayRevenue, setTodayRevenue] = useState(0);
-  const [yesterdayRevenue, setYesterdayRevenue] = useState(0);
-  const [openTicketCount, setOpenTicketCount] = useState(0);
-  const [lowStockCount, setLowStockCount] = useState(0);
-  const [topProducts, setTopProducts] = useState<TopProduct[]>([]);
-  const [weeklyRevenue, setWeeklyRevenue] = useState<WeeklyRevenue[]>([]);
-  const [statsLoading, setStatsLoading] = useState(true);
+  const queryClient = useQueryClient();
+  const { data: metrics, isLoading: statsLoading } = useQuery({
+    queryKey: dashboardKeys.metrics,
+    queryFn: fetchDashboardMetrics,
+    staleTime: 30_000,
+  });
+  const todayRevenue = metrics?.todayRevenue ?? 0;
+  const yesterdayRevenue = metrics?.yesterdayRevenue ?? 0;
+  const openTicketCount = metrics?.openTickets ?? 0;
+  const lowStock = metrics?.lowStock ?? [];
+  const lowStockCount = lowStock.length;
+  const topProducts: TopProduct[] = metrics?.topProducts ?? [];
+  const weeklyRevenue: WeeklyRevenue[] = metrics?.weekly ?? [];
+  const canViewRevenue = metrics?.canViewRevenue ?? false;
 
   // Shared session data layer (same source of truth as /devices)
   const { data: devices = [], isLoading: devicesLoading } = useDevicesQuery();
   const { data: sessions = {}, isLoading: sessionsLoading } = useActiveSessionsQuery();
   const { data: ratePlans = [] } = useRatePlansQuery();
+  const { data: maintenance = {} } = useOpenMaintenanceQuery();
+  const { data: upcoming = [] } = useUpcomingReservationsQuery();
 
   const workflow = useSessionWorkflow({ devices, sessions, ratePlans });
 
   const activeSessionCount = Object.keys(sessions).length;
   const loading = statsLoading || devicesLoading || sessionsLoading;
 
+  // Ticket changes refresh only the server-aggregated metrics
   const refreshTicketData = useCallback(() => {
-    fetchStats();
-    fetchWeeklyRevenue();
-  }, []);
-
-  // Realtime: sessions/devices invalidate the shared queries, tickets refresh stats only
+    queryClient.invalidateQueries({ queryKey: dashboardKeys.metrics });
+  }, [queryClient]);
   useSessionRealtime({ onTickets: refreshTicketData });
 
+  // Lightweight clock for timer/reservation warnings (no network)
+  const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    Promise.all([fetchStats(), fetchTopProducts(), fetchWeeklyRevenue()]).finally(() =>
-      setStatsLoading(false)
-    );
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
   }, []);
 
-
-  const fetchStats = async () => {
-    const today = new Date().toISOString().split('T')[0];
-    const yesterday = new Date(Date.now() - 86400000).toISOString().split('T')[0];
-
-    // Today + yesterday revenue in parallel
-    const [todayRes, yesterdayRes, openCount, lowStockProducts] = await Promise.all([
-      supabase.from('tickets').select('total_ils').eq('status', 'paid').gte('created_at', today),
-      supabase.from('tickets').select('total_ils').eq('status', 'paid').gte('created_at', yesterday).lt('created_at', today),
-      supabase.from('tickets').select('*', { count: 'exact', head: true }).eq('status', 'open'),
-      supabase.from('products').select('id, stock_qty, low_stock_threshold').eq('is_active', true).not('stock_qty', 'is', null),
-    ]);
-
-    if (todayRes.data) {
-      setTodayRevenue(todayRes.data.reduce((sum, t) => sum + Number(t.total_ils), 0));
-    }
-    if (yesterdayRes.data) {
-      setYesterdayRevenue(yesterdayRes.data.reduce((sum, t) => sum + Number(t.total_ils), 0));
-    }
-    if (openCount.count !== null) setOpenTicketCount(openCount.count);
-    if (lowStockProducts.data) {
-      const low = lowStockProducts.data.filter(p => 
-        p.stock_qty !== null && p.stock_qty <= (p.low_stock_threshold || 5)
-      );
-      setLowStockCount(low.length);
-    }
-  };
-
-  const fetchTopProducts = async () => {
-    const today = new Date().toISOString().split('T')[0];
-    const { data: items } = await supabase
-      .from('ticket_items')
-      .select('name, qty, total_ils, tickets!inner(status, created_at)')
-      .eq('item_type', 'product')
-      .eq('tickets.status', 'paid')
-      .gte('tickets.created_at', today);
-
-    if (!items) return;
-
-    const productMap: Record<string, TopProduct> = {};
-    items.forEach((item: any) => {
-      if (!productMap[item.name]) {
-        productMap[item.name] = { name: item.name, quantity: 0, revenue: 0 };
-      }
-      productMap[item.name].quantity += item.qty;
-      productMap[item.name].revenue += Number(item.total_ils);
-    });
-
-    setTopProducts(Object.values(productMap).sort((a, b) => b.revenue - a.revenue).slice(0, 5));
-  };
-
-  const fetchWeeklyRevenue = async () => {
-    const sevenDaysAgo = new Date();
-    sevenDaysAgo.setDate(sevenDaysAgo.getDate() - 7);
-
-    const { data: tickets } = await supabase
-      .from('tickets')
-      .select('created_at, total_ils, ticket_items(item_type, total_ils)')
-      .eq('status', 'paid')
-      .gte('created_at', sevenDaysAgo.toISOString())
-      .order('created_at');
-
-    if (!tickets) return;
-
-    const grouped: Record<string, WeeklyRevenue> = {};
-    tickets.forEach((ticket: any) => {
-      const date = new Date(ticket.created_at);
-      const dayKey = date.toLocaleDateString('ar-EG', { weekday: 'short', day: 'numeric' });
-
-      if (!grouped[dayKey]) {
-        grouped[dayKey] = { day: dayKey, sessions: 0, products: 0, total: 0 };
-      }
-      grouped[dayKey].total += Number(ticket.total_ils);
-      ticket.ticket_items?.forEach((item: any) => {
-        if (item.item_type === 'session') {
-          grouped[dayKey].sessions += Number(item.total_ils);
-        } else {
-          grouped[dayKey].products += Number(item.total_ils);
-        }
-      });
-    });
-
-    setWeeklyRevenue(Object.values(grouped));
-  };
+  const deviceName = (id: string) => devices.find((d) => d.id === id)?.name ?? '—';
+  const maintenanceList = Object.values(maintenance);
+  const timerWarnings = Object.values(sessions)
+    .map((s: any) => ({ s, left: timerMinutesLeft(s, now) }))
+    .filter((x) => x.left !== null && x.left <= 10)
+    .sort((a, b) => (a.left as number) - (b.left as number));
+  const soonReservations = upcoming.filter((r: any) => {
+    const start = new Date(`${r.reserved_date}T${r.start_time}`).getTime();
+    return start >= now - 15 * 60_000 && start <= now + 60 * 60_000;
+  });
+  const shift = metrics?.currentShift ?? null;
 
   const revenueTrend = yesterdayRevenue > 0
     ? Math.round(((todayRevenue - yesterdayRevenue) / yesterdayRevenue) * 100)
     : 0;
-
-
-
-
 
   if (loading) {
     return (
@@ -191,13 +126,13 @@ export default function Dashboard() {
 
       {/* Stats Grid */}
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
+        {canViewRevenue && <StatCard
           title={t('todayRevenue')}
           value={formatILS(todayRevenue)}
           icon={<DollarSign className="h-6 w-6" />}
           variant="primary"
           trend={revenueTrend !== 0 ? { value: Math.abs(revenueTrend), isPositive: revenueTrend > 0 } : undefined}
-        />
+        />}
         <StatCard
           title={t('activeSessions')}
           value={activeSessionCount}
@@ -216,6 +151,35 @@ export default function Dashboard() {
           icon={<AlertTriangle className="h-6 w-6" />}
           variant={lowStockCount > 0 ? 'warning' : 'default'}
         />
+      </div>
+
+      {/* Operational status */}
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <OpsCard icon={<Clock className="h-5 w-5" />} title="ورديتي" to="/shifts">
+          {shift ? (
+            <p>مفتوحة منذ {new Date(shift.open_time).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' })} · افتتاح {formatILS(Number(shift.opening_cash_ils))}</p>
+          ) : <p className="text-muted-foreground">لا توجد وردية مفتوحة</p>}
+        </OpsCard>
+        <OpsCard icon={<Timer className="h-5 w-5" />} title="مؤقتات تنتهي قريباً" warn={timerWarnings.length > 0} to="/devices">
+          {timerWarnings.length === 0 ? <p className="text-muted-foreground">لا يوجد</p> : timerWarnings.slice(0, 4).map(({ s, left }) => (
+            <p key={s.id}>{deviceName(s.device_id)} · {(left as number) <= 0 ? 'انتهى الوقت' : `${left} د`}</p>
+          ))}
+        </OpsCard>
+        <OpsCard icon={<CalendarClock className="h-5 w-5" />} title="حجوزات خلال ساعة" warn={soonReservations.length > 0} to="/reservations">
+          {soonReservations.length === 0 ? <p className="text-muted-foreground">لا يوجد</p> : soonReservations.slice(0, 4).map((r: any) => (
+            <p key={r.id}>{r.start_time.slice(0, 5)} · {r.customer_name} · {deviceName(r.device_id)}</p>
+          ))}
+        </OpsCard>
+        <OpsCard icon={<Wrench className="h-5 w-5" />} title="تحت الصيانة" warn={maintenanceList.length > 0} to="/devices">
+          {maintenanceList.length === 0 ? <p className="text-muted-foreground">لا يوجد</p> : maintenanceList.slice(0, 4).map((m: any) => (
+            <p key={m.id}>{deviceName(m.device_id)}</p>
+          ))}
+        </OpsCard>
+        <OpsCard icon={<AlertTriangle className="h-5 w-5" />} title="مخزون منخفض" warn={lowStockCount > 0} to="/products">
+          {lowStockCount === 0 ? <p className="text-muted-foreground">لا يوجد</p> : lowStock.slice(0, 4).map((p) => (
+            <p key={p.id}>{p.name} · {p.stock_qty}</p>
+          ))}
+        </OpsCard>
       </div>
 
       {/* Devices Grid */}
@@ -243,7 +207,7 @@ export default function Dashboard() {
       </div>
 
       {/* Charts Row */}
-      <div className="grid gap-6 lg:grid-cols-3">
+      {canViewRevenue && <div className="grid gap-6 lg:grid-cols-3">
         {/* Weekly Revenue Chart */}
         <div className="lg:col-span-2 rounded-xl border border-border bg-card p-6">
           <div className="mb-4 flex items-center justify-between">
@@ -309,11 +273,20 @@ export default function Dashboard() {
             </div>
           )}
         </div>
-      </div>
+      </div>}
 
       {/* Shared session dialogs (start / end / transfer / extend) */}
       {workflow.dialogs}
     </div>
 
+  );
+}
+
+function OpsCard({ icon, title, to, warn, children }: { icon: React.ReactNode; title: string; to: string; warn?: boolean; children: React.ReactNode }) {
+  return (
+    <Link to={to} className={`block rounded-xl border bg-card p-4 text-sm transition-colors hover:bg-muted/40 ${warn ? 'border-warning/60' : 'border-border'}`}>
+      <div className={`mb-2 flex items-center gap-2 font-semibold ${warn ? 'text-warning' : 'text-foreground'}`}>{icon}{title}</div>
+      <div className="space-y-1">{children}</div>
+    </Link>
   );
 }
