@@ -1,6 +1,7 @@
 import { createRoot } from "react-dom/client";
 import App from "./App.tsx";
 import "./index.css";
+import { shouldReloadForStaleChunk, isStaleChunkError } from "./lib/chunkRecovery";
 
 // Guard: prevent SW registration in iframe/preview contexts
 const isInIframe = (() => {
@@ -26,22 +27,16 @@ if (isPreviewHost || isInIframe) {
   }).catch(() => {});
 }
 
-// Recover from stale lazy chunks after a new deploy: reload once.
-const RELOAD_KEY = "chunk-reload-at";
+// Recover from stale lazy chunks after a new deploy: reload at most once per minute.
 const recoverFromStaleChunk = () => {
-  const last = Number(sessionStorage.getItem(RELOAD_KEY) || 0);
-  if (Date.now() - last > 10000) {
-    sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
-    window.location.reload();
-  }
+  if (shouldReloadForStaleChunk(sessionStorage)) window.location.reload();
 };
 window.addEventListener("vite:preloadError", (e) => {
   e.preventDefault();
   recoverFromStaleChunk();
 });
 window.addEventListener("unhandledrejection", (e) => {
-  const msg = String((e.reason as Error)?.message || e.reason || "");
-  if (/dynamically imported module|Importing a module script failed/i.test(msg)) {
+  if (isStaleChunkError(e.reason)) {
     e.preventDefault();
     recoverFromStaleChunk();
   }

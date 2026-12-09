@@ -6,6 +6,8 @@ interface PendingChange {
   operation: 'insert' | 'update' | 'delete';
   data: Record<string, unknown>;
   timestamp: number;
+  attempts?: number;
+  lastError?: string;
 }
 
 interface OfflineDbSchema extends DBSchema {
@@ -144,6 +146,8 @@ export async function deleteFromLocal(table: TableName, id: string): Promise<voi
 }
 
 // Add pending change for sync
+export type { PendingChange };
+
 export async function addPendingChange(
   table: TableName,
   operation: 'insert' | 'update' | 'delete',
@@ -151,16 +155,25 @@ export async function addPendingChange(
 ): Promise<void> {
   const db = await getOfflineDb();
   const change: PendingChange = {
-    id: `${table}-${data.id || Date.now()}-${Date.now()}`,
+    id: `${table}-${data.id || 'new'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
     table,
     operation,
     data,
     timestamp: Date.now(),
+    attempts: 0,
   };
   await db.add('pending_changes', change);
 }
 
 // Get all pending changes sorted by timestamp
+// Record a failed replay; the change is kept for retry and review
+export async function markPendingChangeFailed(id: string, message: string): Promise<void> {
+  const db = await getOfflineDb();
+  const item = await db.get('pending_changes', id);
+  if (!item) return;
+  await db.put('pending_changes', { ...item, attempts: (item.attempts ?? 0) + 1, lastError: message });
+}
+
 export async function getPendingChanges(): Promise<PendingChange[]> {
   const db = await getOfflineDb();
   return db.getAllFromIndex('pending_changes', 'by-timestamp');
@@ -173,6 +186,14 @@ export async function removePendingChange(id: string): Promise<void> {
 }
 
 // Get pending changes count
+// Record a failed replay; the change is kept for retry and review
+export async function markPendingChangeFailed(id: string, message: string): Promise<void> {
+  const db = await getOfflineDb();
+  const item = await db.get('pending_changes', id);
+  if (!item) return;
+  await db.put('pending_changes', { ...item, attempts: (item.attempts ?? 0) + 1, lastError: message });
+}
+
 export async function getPendingChangesCount(): Promise<number> {
   const db = await getOfflineDb();
   return db.count('pending_changes');
